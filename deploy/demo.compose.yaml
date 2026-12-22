@@ -1,0 +1,26 @@
+services:
+  db:
+    restart: unless-stopped
+  app:
+    restart: unless-stopped
+    environment:
+      TRACERELAY_PUBLIC_SAMPLE: "true"
+      TRACERELAY_DESTINATION_URL: ""
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      TRACERELAY_DEMO_HOST: ${TRACERELAY_DEMO_HOST:?set the public demo hostname}
+    ports:
+      - "${TRACERELAY_PROXY_BIND:-0.0.0.0}:${TRACERELAY_PROXY_HTTP:-80}:80"
+      - "${TRACERELAY_PROXY_BIND:-0.0.0.0}:${TRACERELAY_PROXY_HTTPS:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+volumes:
+  caddy_data:
+  caddy_config:

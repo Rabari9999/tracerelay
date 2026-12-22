@@ -1,0 +1,13 @@
+{$TRACERELAY_DEMO_HOST} {
+	@sample {
+		method GET HEAD
+		path / /index.html /app.js /style.css /api/sample /health
+	}
+	handle @sample {
+		header X-TraceRelay-View public-sample
+		reverse_proxy app:8080
+	}
+	handle {
+		respond 404
+	}
+}

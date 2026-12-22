@@ -172,7 +172,9 @@ seedDemo();setMode("demo");refresh();
   if(token){try{await api("/api/stats");setMode("live");await refresh();}catch{token="";}}
   if(location.pathname==="/"||location.pathname==="/index.html"){
     try{
-      await api("/api/sample");$("sample").hidden=false;
+      const sample=await request("/api/sample");
+      $("connect").hidden=sample.headers.get("X-TraceRelay-View")==="public-sample";
+      $("sample").hidden=false;
       if(mode==="demo"){setMode("sample");await refresh();}
     }catch{/* Sample is optional. */}
   }

@@ -51,7 +51,13 @@ The service binds to loopback by default. To configure a real destination, set T
 
 Set `TRACERELAY_PUBLIC_SAMPLE=true` in the environment of a dedicated demo instance. On first launch the app stores one synthetic event in MariaDB. A worker makes real HTTP requests to the bundled loopback receiver, which returns 503 twice and then 204. Visitors see the actual attempt history in the dashboard without an admin token. The public endpoint serves only that event, and creation, retry and operator event listings retain their existing authentication.
 
-For an internet-facing demo, use a dedicated database and a TLS reverse proxy that exposes the dashboard assets, `GET /health` and `GET /api/sample`. Keep the database port, signed ingest, metrics and all operator endpoints on the private side. The public GitHub Pages dashboard continues to offer the browser simulation.
+For a public demo, point a DNS name at a dedicated Docker host, open ports 80 and 443, and set `TRACERELAY_DEMO_HOST` to the hostname in the server's `.env` file. Start the dedicated stack with durable local volumes:
+
+```sh
+docker compose -p tracerelay-demo -f compose.yaml -f deploy/demo.compose.yaml up --build -d
+```
+
+Caddy provisions HTTPS and forwards read requests only for the dashboard, readiness and sample. MariaDB uses a named volume and has no host port. Operator APIs, metrics and ingest stay off the public proxy. Local admin access remains available at port 8080 on the VM loopback. The GitHub Pages dashboard offers the browser simulation.
 
 For direct Go development with a running MariaDB instance, export TRACERELAY_DSN (including parseTime=true), TRACERELAY_ADMIN_TOKEN and TRACERELAY_INGEST_SECRET, then run:
 
@@ -105,7 +111,7 @@ go vet ./...
 
 Integration tests run against an isolated MariaDB database when TRACERELAY_TEST_DSN is set. They exercise duplicate receipt, conflicting receipt, concurrent worker claims, delayed retry, expired lease recovery, stale completion and manual retry. The CI workflow starts MariaDB and runs these tests. Unit tests exercise HMAC verification, HTTP delivery status classification, redirect blocking and retry delay limits.
 
-Run `bash scripts/smoke-compose.sh` with Docker, jq, OpenSSL and port 8080 free. It builds an isolated Compose stack, verifies the actual receiver responses and checks that the dashboard still reads the same history after an app restart. Its containers and database are removed afterward. CI runs the smoke test on every change.
+Run `bash scripts/smoke-compose.sh` with Docker, jq, OpenSSL and ports 8080, 18080 and 18443 free. It builds an isolated Compose stack, verifies that the proxy exposes only read access to the sample, and checks that the exact HTTP attempt history survives an app restart. Its containers and database are removed afterward. CI runs the smoke test on every change.
 
 ## Kubernetes
 
