@@ -1,6 +1,6 @@
 .env
 .env.local
-tracerelay
+/tracerelay
 dist/
 coverage.out
 .DS_Store
