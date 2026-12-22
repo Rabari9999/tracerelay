@@ -47,6 +47,12 @@ Open http://localhost:8080, select **Connect local server**, and enter the admin
 
 The service binds to loopback by default. To configure a real destination, set TRACERELAY_DESTINATION_URL to a public HTTPS endpoint and TRACERELAY_DELIVERY_SECRET to the shared HMAC secret. Its route name is primary.
 
+### Read-only server sample
+
+Set `TRACERELAY_PUBLIC_SAMPLE=true` in the environment of a dedicated demo instance. On first launch the app stores one synthetic event in MariaDB. A worker makes real HTTP requests to the bundled loopback receiver, which returns 503 twice and then 204. Visitors see the actual attempt history in the dashboard without an admin token. The public endpoint serves only that event, and creation, retry and operator event listings retain their existing authentication.
+
+For an internet-facing demo, use a dedicated database and a TLS reverse proxy that exposes the dashboard assets, `GET /health` and `GET /api/sample`. Keep the database port, signed ingest, metrics and all operator endpoints on the private side. The public GitHub Pages dashboard continues to offer the browser simulation.
+
 For direct Go development with a running MariaDB instance, export TRACERELAY_DSN (including parseTime=true), TRACERELAY_ADMIN_TOKEN and TRACERELAY_INGEST_SECRET, then run:
 
 ```sh
@@ -62,7 +68,7 @@ All operator endpoints require Authorization: Bearer <admin token>. The inbound 
 | GET | /health | MariaDB readiness |
 | POST | /api/ingest/{source}/{destination} | Signed GitHub-style webhook receipt |
 | POST | /api/events | Create an operator test event |
-| GET | /api/events | Latest 100 events; optional status filter |
+| GET | /api/events | Search and paginate event summaries without payloads |
 | GET | /api/events/{id} | Event detail and attempt history |
 | POST | /api/events/{id}/retry | Requeue a failed event |
 | GET | /api/stats | Delivery counts by status |
@@ -79,10 +85,12 @@ curl http://localhost:8080/api/events \
 
 A new event receives 202 after persistence, a matching duplicate receives 200, and reuse of an identifier with a different payload receives 409. Outbound requests include X-TraceRelay-Event, X-TraceRelay-Attempt and X-TraceRelay-Signature (HMAC-SHA256 of the request body). Consumers should verify the signature and deduplicate by event ID.
 
+The list endpoint accepts `status`, case-insensitive `q`, and `limit` (1–100). Pass the response's `X-Next-Cursor` header as `before` to fetch older results. Cursor pagination keeps newly inserted records from shifting the next page. Live dashboard search uses the server and reaches events beyond the first page.
+
 ## Reliability and security details
 
 - Four workers claim rows using a transaction and SELECT FOR UPDATE SKIP LOCKED. Each claim has a 30-second lease and an attempt identifier. The attempt identifier prevents a worker whose lease expired from recording a stale completion.
-- Successful 2xx responses complete delivery. HTTP 408, 429, server errors and connection errors trigger bounded exponential backoff. Other responses go to failed state. Manual retry provides five new attempts.
+- Successful 2xx responses complete delivery. HTTP 408, 429, server errors and connection errors trigger bounded exponential backoff with jitter. Valid `Retry-After` values can extend that delay up to 15 minutes. Other responses go to failed state. Manual retry provides five new attempts.
 - Requests have a 256 KiB limit, an eight-second delivery timeout and bounded response reads. Configured outbound destinations use HTTPS with certificate verification and redirects disabled. The dialer rejects private and shared IP ranges and connects to the resolved IP to prevent re-resolution.
 - A controlled loopback fixture is the only HTTP destination. Public demo runs entirely on client-side synthetic data. Keep secrets server-side and enable TLS at an ingress for remote service operation.
 - Delivery can be duplicated in the response-loss window; it is an at-least-once attempt model with finite retry budgets, and does not guarantee eventual delivery after repeated failure.
@@ -96,6 +104,8 @@ go vet ./...
 ```
 
 Integration tests run against an isolated MariaDB database when TRACERELAY_TEST_DSN is set. They exercise duplicate receipt, conflicting receipt, concurrent worker claims, delayed retry, expired lease recovery, stale completion and manual retry. The CI workflow starts MariaDB and runs these tests. Unit tests exercise HMAC verification, HTTP delivery status classification, redirect blocking and retry delay limits.
+
+Run `bash scripts/smoke-compose.sh` with Docker, jq, OpenSSL and port 8080 free. It builds an isolated Compose stack, verifies the actual receiver responses and checks that the dashboard still reads the same history after an app restart. Its containers and database are removed afterward. CI runs the smoke test on every change.
 
 ## Kubernetes
 

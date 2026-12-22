@@ -22,6 +22,7 @@
     <div class="sidebar-bottom">
       <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection">Connecting…</span></div>
       <button class="secondary full" id="connect">Connect local server</button>
+      <button class="secondary full" id="sample" hidden>View real sample event</button>
       <a class="source-link" href="https://github.com/Rabari9999/tracerelay">Source & documentation ↗</a>
     </div>
   </aside>
@@ -46,7 +47,7 @@
       <section class="events-card">
         <div class="table-heading"><div><h2>Events</h2><span id="record-count" class="muted"></span></div><div class="table-tools"><input type="search" id="search" placeholder="Search event or source" aria-label="Search events"><select id="filter" aria-label="Filter by status"><option value="">All statuses</option><option value="pending">Pending</option><option value="delivering">Delivering</option><option value="retrying">Retrying</option><option value="delivered">Delivered</option><option value="dead">Failed</option></select></div></div>
         <div class="table-scroll"><table><thead><tr><th>Event</th><th>Status</th><th>Destination</th><th>Attempts</th><th>Last update</th><th></th></tr></thead><tbody id="events"></tbody></table></div>
-        <div class="table-footer"><span>Latest 100 events</span><button class="text-button" id="refresh">↻ Refresh</button></div>
+        <div class="table-footer"><span id="page-number">Browser fixtures</span><div class="table-pages"><button class="text-button" id="previous-page" hidden>← Newer</button><button class="text-button" id="next-page" hidden>Older →</button><button class="text-button" id="refresh">↻ Refresh</button></div></div>
       </section>
       <footer>TraceRelay · At-least-once delivery · Idempotent receipt</footer>
     </section>

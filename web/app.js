@@ -2,6 +2,8 @@
 const $ = (id) => document.getElementById(id);
 const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let mode = "demo", token = "", events = [], stats = {}, demoEvents = [], activeID = null, refreshing = false;
+let pages = [""], nextCursor = "", queryVersion = 0, searchTimer;
+let sampleResult = null;
 const labels = {pending:"Pending",delivering:"Delivering",retrying:"Retrying",dead:"Failed",delivered:"Delivered",retryable:"Retryable",failed:"Failed",interrupted:"Interrupted"};
 const status = state => `<span class="status ${escapeHTML(state)}">${escapeHTML(labels[state] || state)}</span>`;
 const ago = value => {
@@ -46,26 +48,41 @@ function simulateTick(){
   }
   return changed;
 }
-async function api(path,options={}){
+async function request(path,options={}){
   const response=await fetch(path,{...options,headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,...options.headers},cache:"no-store"});
   const data=await response.json();
   if(!response.ok) throw Error(data.error||"Request failed");
-  return data;
+  return {data, headers: response.headers};
 }
+async function api(path, options){ return (await request(path, options)).data; }
 function setMode(next){
   mode=next;
-  $("mode").textContent=mode==="live"?"Live server":"Browser simulation";
-  $("connection").textContent=mode==="live"?"Server connected":"Simulation active";
-  $("connection-dot").classList.toggle("connected",mode==="live");
+  pages=[""];nextCursor="";queryVersion++;
+  $("mode").textContent={live:"Live server",sample:"Live sample",demo:"Browser simulation"}[mode];
+  $("connection").textContent=mode==="demo"?"Simulation active":"Server connected";
+  $("connection-dot").classList.toggle("connected",mode!=="demo");
   $("connect").textContent=mode==="live"?"Connection settings":"Connect local server";
-  notify(mode==="demo"?simNotice:"Live Go server with MariaDB · Events are persisted and delivered by workers.");
+  $("sample").textContent=mode==="sample"?"Use browser simulation":"View real sample event";
+  $("new-event").hidden=mode==="sample";
+  notify({live:"Live Go server with MariaDB · Events are persisted and delivered by workers.",sample:"Read-only sample from MariaDB. A real Go worker delivered this event to a controlled HTTP receiver.",demo:simNotice}[mode]);
 }
 async function refresh(){
   if(refreshing)return;
   refreshing=true;
+  const version = queryVersion;
   try{
-    if(mode==="live"){[events,stats]=await Promise.all([api("/api/events"),api("/api/stats")]);}
-    else{
+    if(mode==="live"){
+      const params = new URLSearchParams({limit:"25", before:pages.at(-1), status:$("filter").value, q:$("search").value});
+      const [page, counts] = await Promise.all([request("/api/events?"+params),api("/api/stats")]);
+      if(version!==queryVersion)return;
+      events=page.data;stats=counts;nextCursor=page.headers.get("X-Next-Cursor")||"";
+    }
+    else if(mode==="sample"){
+      const result = await api("/api/sample");
+      if(version!==queryVersion)return;
+      sampleResult=result;
+      events=[result.event];stats={[result.event.status]:1};
+    } else {
       simulateTick();
       events=demoEvents;
       stats={pending:0,delivering:0,retrying:0,delivered:0,dead:0};
@@ -74,7 +91,7 @@ async function refresh(){
     render();
     if(activeID!==null&&$("detail").open)await detail(activeID,false);
   }catch(error){notify("Server request failed: "+error.message);}
-  finally{refreshing=false;}
+  finally{refreshing=false;if(version!==queryVersion)refresh();}
 }
 function render(){
   const total = Object.values(stats).reduce((sum,n)=>sum+n,0);
@@ -86,7 +103,11 @@ function render(){
   $("distribution-label").textContent=total?`${total} events tracked`:"Waiting for events";
   [["bar-good",delivered],["bar-pending",inflight],["bar-dead",dead]].forEach(([id,n])=>$(id).style.width=total?(n/total*100)+"%":"0");
   const q=$("search").value.toLowerCase(),filter=$("filter").value;
-  const filtered=events.filter(e=>(!filter||e.status===filter)&&`${e.event_id} ${e.kind} ${e.source}`.toLowerCase().includes(q));
+  const filtered=mode==="live"?events:events.filter(e=>(!filter||e.status===filter)&&`${e.event_id} ${e.kind} ${e.source}`.toLowerCase().includes(q));
+  $("page-number").textContent={live:"Page "+pages.length,sample:"Stored sample",demo:"Browser fixtures"}[mode];
+  $("previous-page").hidden=$("next-page").hidden=mode!=="live";
+  $("previous-page").disabled=pages.length===1;
+  $("next-page").disabled=!nextCursor;
   $("record-count").textContent=`${filtered.length} records`;
   $("events").innerHTML=filtered.length?filtered.map(e=>`<tr><td><span class="event-name">${escapeHTML(e.kind)}</span><span class="event-id">${escapeHTML(e.source)} · ${escapeHTML(e.event_id)}</span></td><td>${status(e.status)}</td><td>${escapeHTML(e.destination)}</td><td>${escapeHTML(e.attempts)} / ${escapeHTML(e.limit)}</td><td>${escapeHTML(ago(e.updated))}</td><td><button class="inspect" data-id="${escapeHTML(e.id)}">Inspect →</button></td></tr>`).join(""):'<tr><td colspan="6" class="empty">No matching events.</td></tr>';
 }
@@ -94,23 +115,36 @@ async function detail(id,show=true){
   let e,attempts;
   try{
     if(mode==="live"){const result=await api("/api/events/"+id);e=result.event;attempts=result.attempts;}
+    else if(mode==="sample"){if(sampleResult?.event.id!==id)return;({event:e,attempts}=sampleResult);}
     else{e=demoEvents.find(x=>x.id===id);if(!e)return;attempts=e.history;}
     activeID=id;
     $("detail-body").innerHTML=`<div class="attempt-head"><h2>${escapeHTML(e.kind)}</h2>${status(e.status)}</div><div class="detail-grid"><div><small>Event ID</small><strong>${escapeHTML(e.event_id)}</strong></div><div><small>Source → destination</small><strong>${escapeHTML(e.source)} → ${escapeHTML(e.destination)}</strong></div><div><small>Attempts</small><strong>${escapeHTML(e.attempts)} / ${escapeHTML(e.limit)}</strong></div><div><small>Created</small><strong>${escapeHTML(new Date(e.created).toLocaleString())}</strong></div></div>
     <h2 class="detail-sub">Payload</h2><pre class="payload">${escapeHTML(e.payload)}</pre><h2 class="detail-sub">Delivery history</h2>
     ${attempts.map(a=>`<div class="attempt"><div class="attempt-head"><strong>Attempt ${escapeHTML(a.number)} · ${a.http_code?escapeHTML(a.http_code):"No response"}</strong>${status(a.status)}</div><div class="timings"><span>DNS ${escapeHTML(a.dns_ms)} ms</span><span>TCP ${escapeHTML(a.tcp_ms)} ms</span><span>TLS ${escapeHTML(a.tls_ms)} ms</span><span>Total ${escapeHTML(a.duration_ms)} ms</span></div>${a.error?`<small>${escapeHTML(a.error)}</small>`:""}</div>`).join("")||'<p>No delivery attempts yet.</p>'}
-    ${e.status==="dead"?'<button id="retry" class="primary full">Retry failed event</button>':""}`;
+    ${e.status==="dead"&&mode!=="sample"?'<button id="retry" class="primary full">Retry failed event</button>':""}`;
     if($("retry"))$("retry").onclick=async()=>{try{if(mode==="live")await api("/api/events/"+id+"/retry",{method:"POST"});else{e.status="pending";e.limit=e.attempts+5;e.next=Date.now()+1000;}await refresh();}catch(error){notify(error.message);}};
     if(show&&!$("detail").open)$("detail").showModal();
   }catch(error){notify(error.message);}
 }
 $("events").onclick=event=>{const target=event.target.closest("[data-id]");if(target)detail(Number(target.dataset.id));};
 $("detail").addEventListener("close",()=>activeID=null);
-function filter(value){$("filter").value=value;document.querySelectorAll(".nav").forEach(n=>n.classList.toggle("active",n.dataset.filter===value));render();}
+function resetQuery(){pages=[""];nextCursor="";queryVersion++;}
+function filter(value){
+  $("filter").value=value;
+  document.querySelectorAll(".nav").forEach(n=>n.classList.toggle("active",n.dataset.filter===value));
+  if(mode==="live"){resetQuery();refresh();}else render();
+}
 document.querySelectorAll(".nav").forEach(n=>n.onclick=()=>filter(n.dataset.filter));
 $("filter").onchange=()=>filter($("filter").value);
-$("search").oninput=render;$("refresh").onclick=refresh;
+$("search").oninput=()=>{
+  if(mode!=="live"){render();return;}
+  resetQuery();clearTimeout(searchTimer);searchTimer=setTimeout(refresh,200);
+};
+$("refresh").onclick=refresh;
+$("previous-page").onclick=()=>{if(pages.length>1){pages.pop();nextCursor="";queryVersion++;refresh();}};
+$("next-page").onclick=()=>{if(nextCursor){pages.push(nextCursor);nextCursor="";queryVersion++;refresh();}};
 $("connect").onclick=()=>$("auth").showModal();
+$("sample").onclick=()=>{setMode(mode==="sample"?"demo":"sample");$("search").value="";filter("");refresh();};
 $("new-event").onclick=()=>$("create").showModal();
 $("auth-form").onsubmit=async e=>{
   e.preventDefault();
@@ -133,5 +167,14 @@ $("event-form").onsubmit=async e=>{
   }catch(error){notify(error.message);}
 };
 seedDemo();setMode("demo");refresh();
-(async()=>{token=sessionStorage.getItem("tracerelay-admin")||"";if(token){try{await api("/api/stats");setMode("live");await refresh();}catch{token="";}}})();
+(async()=>{
+  token=sessionStorage.getItem("tracerelay-admin")||"";
+  if(token){try{await api("/api/stats");setMode("live");await refresh();}catch{token="";}}
+  if(location.pathname==="/"||location.pathname==="/index.html"){
+    try{
+      await api("/api/sample");$("sample").hidden=false;
+      if(mode==="demo"){setMode("sample");await refresh();}
+    }catch{/* Sample is optional. */}
+  }
+})();
 setInterval(refresh,mode==="live"?2500:1000);
