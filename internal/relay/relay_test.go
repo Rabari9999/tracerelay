@@ -1,0 +1,294 @@
+package relay
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+)
+
+func TestSignature(t *testing.T) {
+	payload := []byte(`{"action":"closed"}`)
+	sig := Signature("secret", payload)
+	if !Verify("secret", sig, payload) || Verify("wrong", sig, payload) || Verify("secret", sig, []byte("{}")) {
+		t.Fatal("HMAC verification mismatch")
+	}
+}
+
+func TestDelivery(t *testing.T) {
+	var redirected bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !Verify("secret", r.Header.Get("X-TraceRelay-Signature"), []byte("{}")) {
+			t.Error("missing valid signature")
+		}
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(204)
+		case "/retry":
+			w.WriteHeader(503)
+		case "/limited":
+			w.WriteHeader(429)
+		case "/bad":
+			w.WriteHeader(400)
+		case "/redirect":
+			http.Redirect(w, r, "/unexpected", 302)
+		case "/unexpected":
+			redirected = true
+		}
+	}))
+	defer srv.Close()
+	cases := []struct {
+		path, state string
+		code        int
+	}{
+		{"/ok", "delivered", 204}, {"/retry", "retryable", 503}, {"/limited", "retryable", 429}, {"/bad", "failed", 400}, {"/redirect", "failed", 302},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			a := Deliver(context.Background(), Event{Source: "test", EventID: "test", Payload: "{}", Attempts: 1}, Endpoint{URL: srv.URL + tc.path, Secret: "secret", AllowLocal: true})
+			if a.Status != tc.state || a.HTTPCode != tc.code {
+				t.Fatalf("got %#v", a)
+			}
+		})
+	}
+	if redirected {
+		t.Fatal("redirect followed")
+	}
+	a := Deliver(context.Background(), Event{Payload: "{}"}, Endpoint{URL: srv.URL, Secret: "secret"})
+	if a.Status != "failed" {
+		t.Fatal("non-HTTPS URL accepted")
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	for n, want := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second} {
+		if got := Backoff(n + 1); got != want {
+			t.Fatalf("attempt %d: %s != %s", n+1, got, want)
+		}
+	}
+}
+
+func integrationStore(t *testing.T) Store {
+	t.Helper()
+	dsn := os.Getenv("TRACERELAY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set TRACERELAY_TEST_DSN to an isolated, disposable MariaDB database")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := Store{DB: db}
+	if err := s.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Only remove rows created by this test run.
+	return s
+}
+
+func TestMariaDBDeliveryLifecycle(t *testing.T) {
+	s := integrationStore(t)
+	ctx := context.Background()
+	source := fmt.Sprintf("test-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		if _, err := s.DB.ExecContext(ctx, "DELETE FROM events WHERE source=?", source); err != nil {
+			t.Error(err)
+		}
+	})
+	input := Event{Source: source, EventID: "event1", Kind: "payment", Payload: "{}", Destination: "demo"}
+	e, created, err := s.Enqueue(ctx, input)
+	if err != nil || !created {
+		t.Fatalf("enqueue: %v %v", created, err)
+	}
+	same, created, err := s.Enqueue(ctx, input)
+	if err != nil || created || same.ID != e.ID {
+		t.Fatalf("dedupe: %v %#v %v", created, same, err)
+	}
+	input.Payload = `{"other":true}`
+	if _, _, err := s.Enqueue(ctx, input); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflict: %v", err)
+	}
+	// Competing workers should acquire the same event at most once.
+	var wg sync.WaitGroup
+	claims := make(chan Event, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e, ok, err := s.Claim(ctx, time.Now().UTC(), 30*time.Second)
+			if err != nil {
+				t.Errorf("claim: %v", err)
+			}
+			if ok {
+				claims <- e
+			}
+		}()
+	}
+	wg.Wait()
+	close(claims)
+	var acquired []Event
+	for e := range claims {
+		acquired = append(acquired, e)
+	}
+	if len(acquired) != 1 || acquired[0].ID != e.ID {
+		t.Fatalf("concurrent claims %#v", acquired)
+	}
+	e = acquired[0]
+	if err := s.Finish(ctx, e, Attempt{Status: "retryable", HTTPCode: 503, Error: "temporary failure"}, time.Now().UTC(), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.Get(ctx, e.ID)
+	if err != nil || state.Status != "retrying" {
+		t.Fatalf("retry state: %#v %v", state, err)
+	}
+	if _, ok, err := s.Claim(ctx, time.Now().UTC(), time.Second); ok || err != nil {
+		t.Fatalf("early claim: %v %v", ok, err)
+	}
+	retry, ok, err := s.Claim(ctx, time.Now().UTC().Add(2*time.Second), time.Second)
+	if err != nil || !ok || retry.Attempts != 2 {
+		t.Fatalf("retry: %#v %v %v", retry, ok, err)
+	}
+	if err := s.Finish(ctx, e, Attempt{Status: "delivered"}, time.Now().UTC(), 0); !errors.Is(err, ErrState) {
+		t.Fatalf("stale worker finish: %v", err)
+	}
+	// Simulate a crash. The next claimant must invalidate the old attempt.
+	reclaimed, ok, err := s.Claim(ctx, time.Now().UTC().Add(4*time.Second), time.Second)
+	if err != nil || !ok || reclaimed.Attempts != 3 {
+		t.Fatalf("reclaim: %#v %v %v", reclaimed, ok, err)
+	}
+	if err := s.Finish(ctx, reclaimed, Attempt{Status: "delivered", HTTPCode: 204}, time.Now().UTC().Add(4*time.Second), 0); err != nil {
+		t.Fatal(err)
+	}
+	state, err = s.Get(ctx, e.ID)
+	if err != nil || state.Status != "delivered" {
+		t.Fatalf("final: %#v %v", state, err)
+	}
+	history, err := s.Attempts(ctx, e.ID)
+	if err != nil || len(history) != 3 || history[1].Status != "interrupted" || history[2].HTTPCode != 503 {
+		t.Fatalf("history %#v %v", history, err)
+	}
+}
+
+func TestMariaDBDeadLetter(t *testing.T) {
+	s := integrationStore(t)
+	ctx := context.Background()
+	source := fmt.Sprintf("test-dead-%d", time.Now().UnixNano())
+	t.Cleanup(func() { s.DB.ExecContext(ctx, "DELETE FROM events WHERE source=?", source) })
+	e, _, err := s.Enqueue(ctx, Event{Source: source, EventID: "event", Kind: "payment", Payload: "{}", Destination: "demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= MaxAttempts; i++ {
+		claim, ok, err := s.Claim(ctx, time.Now().UTC().Add(time.Second), time.Minute)
+		if err != nil || !ok || claim.ID != e.ID || claim.Attempts != i {
+			t.Fatalf("claim %d %#v %v %v", i, claim, ok, err)
+		}
+		if err := s.Finish(ctx, claim, Attempt{Status: "retryable"}, time.Now().UTC(), time.Duration(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dead, err := s.Get(ctx, e.ID)
+	if err != nil || dead.Status != "dead" {
+		t.Fatalf("dead %#v %v", dead, err)
+	}
+	if err := s.Retry(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	requeued, err := s.Get(ctx, e.ID)
+	if err != nil || requeued.Status != "pending" || requeued.Limit != 2*MaxAttempts {
+		t.Fatalf("manual retry %#v %v", requeued, err)
+	}
+}
+
+func TestMariaDBSignedIngestToWorker(t *testing.T) {
+	s := integrationStore(t)
+	ctx := context.Background()
+	source := fmt.Sprintf("test-e2e-%d", time.Now().UnixNano())
+	t.Cleanup(func() { s.DB.ExecContext(ctx, "DELETE FROM events WHERE source=?", source) })
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-TraceRelay-Event") != source+"/delivery" {
+			t.Error("incorrect delivery identifier")
+		}
+		if !Verify("delivery-secret", r.Header.Get("X-TraceRelay-Signature"), []byte("{}")) {
+			t.Error("invalid outgoing signature")
+		}
+		if r.Header.Get("X-TraceRelay-Attempt") == "1" {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer receiver.Close()
+	endpoints := map[string]Endpoint{"demo": {URL: receiver.URL, Secret: "delivery-secret", AllowLocal: true}}
+	mux := http.NewServeMux()
+	Server{Store: s, Endpoints: endpoints, AdminToken: "operator", IngestSecret: "sender-secret"}.Routes(mux)
+	api := httptest.NewServer(mux)
+	defer api.Close()
+	ingest := func(sig string) int {
+		t.Helper()
+		req, err := http.NewRequest("POST", api.URL+"/api/ingest/"+source+"/demo", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Hub-Signature-256", sig)
+		req.Header.Set("X-GitHub-Delivery", "delivery")
+		req.Header.Set("X-GitHub-Event", "push")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := ingest("invalid"); status != 401 {
+		t.Fatalf("signature status %d", status)
+	}
+	sig := Signature("sender-secret", []byte("{}"))
+	if status := ingest(sig); status != 202 {
+		t.Fatalf("receipt %d", status)
+	}
+	if status := ingest(sig); status != 200 {
+		t.Fatalf("duplicate %d", status)
+	}
+	response, err := http.Get(api.URL + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 401 {
+		t.Fatalf("unauthenticated list %d", response.StatusCode)
+	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); Work(workerCtx, s, endpoints) }()
+	defer func() { cancel(); <-done }()
+	var event Event
+	deadline := time.Now().Add(12 * time.Second)
+	for time.Now().Before(deadline) {
+		event, err = scanEvent(s.DB.QueryRowContext(ctx, "SELECT "+eventColumns+" FROM events WHERE source=?", source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Status == "delivered" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if event.Status != "delivered" || event.Attempts != 2 {
+		t.Fatalf("event did not recover: %#v", event)
+	}
+	history, err := s.Attempts(ctx, event.ID)
+	if err != nil || len(history) != 2 || history[0].HTTPCode != 204 || history[1].HTTPCode != 503 {
+		t.Fatalf("attempts: %#v %v", history, err)
+	}
+}

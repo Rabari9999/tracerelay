@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="TraceRelay is a webhook delivery and recovery workbench. Inspect events, diagnose failures, and retry deliveries.">
+  <title>TraceRelay · Webhook delivery</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="layout">
+  <aside class="sidebar">
+    <a class="brand" href="./"><span class="brand-mark">↗</span>TraceRelay</a>
+    <div class="workspace"><span class="workspace-mark">TR</span><span>Delivery workspace<small>Local environment</small></span></div>
+    <nav><div class="nav-caption">WORKSPACE</div>
+      <button class="nav active" data-filter="">▦ <span>All events</span></button>
+      <button class="nav" data-filter="retrying">↻ <span>Retry queue</span></button>
+      <button class="nav" data-filter="dead">◇ <span>Failed deliveries</span></button>
+      <button class="nav" data-filter="delivered">✓ <span>Delivered</span></button>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection">Connecting…</span></div>
+      <button class="secondary full" id="connect">Connect local server</button>
+      <a class="source-link" href="https://github.com/Rabari9999/tracerelay">Source & documentation ↗</a>
+    </div>
+  </aside>
+  <main>
+    <header class="topbar"><span>Workspace <span class="muted">/</span> <strong>Events</strong></span><span id="mode" class="tag">Loading</span></header>
+    <section class="content">
+      <div class="heading">
+        <div><h1>Delivery overview</h1><p>Track incoming webhooks and recover failed deliveries.</p></div>
+        <button class="primary" id="new-event">+ Send test event</button>
+      </div>
+      <div id="notice" class="notice" role="status"></div>
+      <section class="stats" aria-label="Delivery metrics">
+        <div class="metric"><span>Total events</span><strong id="total">—</strong><small>Stored receipts</small></div>
+        <div class="metric"><span>Delivered</span><strong id="delivered">—</strong><small class="green">Successful responses</small></div>
+        <div class="metric"><span>In flight</span><strong id="pending">—</strong><small>Queued or retrying</small></div>
+        <div class="metric"><span>Failed</span><strong id="dead">—</strong><small>Requires intervention</small></div>
+      </section>
+      <section class="overview">
+        <div class="overview-main"><div><h2>Delivery distribution</h2><span class="muted" id="distribution-label">Event status breakdown</span></div><div class="distribution" aria-hidden="true"><span id="bar-good"></span><span id="bar-pending"></span><span id="bar-dead"></span></div><div class="legend"><span><i class="good"></i> Delivered</span><span><i class="warn"></i> In flight</span><span><i class="bad"></i> Failed</span></div></div>
+        <div class="overview-side"><h2>Delivery success</h2><strong id="rate">—</strong><span class="muted">Among terminal events</span></div>
+      </section>
+      <section class="events-card">
+        <div class="table-heading"><div><h2>Events</h2><span id="record-count" class="muted"></span></div><div class="table-tools"><input type="search" id="search" placeholder="Search event or source" aria-label="Search events"><select id="filter" aria-label="Filter by status"><option value="">All statuses</option><option value="pending">Pending</option><option value="delivering">Delivering</option><option value="retrying">Retrying</option><option value="delivered">Delivered</option><option value="dead">Failed</option></select></div></div>
+        <div class="table-scroll"><table><thead><tr><th>Event</th><th>Status</th><th>Destination</th><th>Attempts</th><th>Last update</th><th></th></tr></thead><tbody id="events"></tbody></table></div>
+        <div class="table-footer"><span>Latest 100 events</span><button class="text-button" id="refresh">↻ Refresh</button></div>
+      </section>
+      <footer>TraceRelay · At-least-once delivery · Idempotent receipt</footer>
+    </section>
+  </main>
+  </div>
+  <dialog id="detail"><form method="dialog" class="dialog-top"><h2>Event details</h2><button class="close" aria-label="Close details">×</button></form><div id="detail-body"></div></dialog>
+  <dialog id="create"><form method="dialog" class="dialog-top"><h2>Send a test event</h2><button class="close" aria-label="Close form">×</button></form><form id="event-form" class="form">
+    <label>Event type<select id="kind"><option>payment.succeeded</option><option>pull_request.closed</option><option>order.created</option></select></label>
+    <label>Receiver behavior<select id="behavior"><option value="0">Healthy · immediate success</option><option value="2" selected>Temporary outage · first two requests return 503</option><option value="5">Extended outage · all five attempts fail</option></select></label>
+    <p class="muted">Sends sample JSON to the controlled demo destination. Use the event history to see delivery and retry attempts.</p>
+    <button class="primary full" type="submit">Queue event</button>
+  </form></dialog>
+  <dialog id="auth"><form method="dialog" class="dialog-top"><h2>Connect to TraceRelay</h2><button class="close" aria-label="Close form">×</button></form><form class="form" id="auth-form"><p>Run the Go server with MariaDB, open this dashboard on its local origin and enter the configured admin token.</p><label>Admin token<input id="token" type="password" autocomplete="off" required></label><button class="primary full" type="submit">Connect</button><button type="button" class="secondary full" id="disconnect">Use browser simulation</button></form></dialog>
+</body>
+</html>

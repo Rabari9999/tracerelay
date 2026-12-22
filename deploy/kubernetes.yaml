@@ -1,0 +1,57 @@
+# Apply after provisioning a MariaDB 11.4 database, building the image,
+# and creating the tracerelay-config Secret described in the README.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tracerelay
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: tracerelay
+  template:
+    metadata:
+      labels:
+        app: tracerelay
+    spec:
+      containers:
+        - name: tracerelay
+          image: tracerelay:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: tracerelay-config
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 48Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tracerelay
+spec:
+  selector:
+    app: tracerelay
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

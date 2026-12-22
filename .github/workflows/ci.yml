@@ -1,0 +1,33 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: local-ci-root
+          MARIADB_DATABASE: tracerelay_test
+          MARIADB_USER: tracerelay
+          MARIADB_PASSWORD: local-ci-pass
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+        ports:
+          - 3306:3306
+    env:
+      TRACERELAY_TEST_DSN: tracerelay:local-ci-pass@tcp(127.0.0.1:3306)/tracerelay_test?parseTime=true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race -v ./...
+      - run: node --check web/app.js
+      - run: docker build -t tracerelay:ci .
