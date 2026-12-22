@@ -107,8 +107,24 @@ func main() {
 		slog.Error("no destination configured")
 		os.Exit(1)
 	}
+	var sampleID int64
+	if os.Getenv("TRACERELAY_PUBLIC_SAMPLE") == "true" {
+		if !demo {
+			slog.Error("public sample requires the loopback demo receiver")
+			os.Exit(1)
+		}
+		sample, _, err := store.Enqueue(ctx, relay.Event{
+			Source: "tracerelay-demo", EventID: "receiver-recovery-v1", Kind: "order.created",
+			Destination: "demo", Payload: `{"failures":2,"reference":"receiver-recovery"}`,
+		})
+		if err != nil {
+			slog.Error("initialize public sample", "error", err)
+			os.Exit(1)
+		}
+		sampleID = sample.ID
+	}
 	mux := http.NewServeMux()
-	relay.Server{Store: store, Endpoints: endpoints, AdminToken: secret, IngestSecret: ingest}.Routes(mux)
+	relay.Server{Store: store, Endpoints: endpoints, AdminToken: secret, IngestSecret: ingest, SampleID: sampleID}.Routes(mux)
 	mux.Handle("/", http.FileServer(http.Dir(get("TRACERELAY_WEB_DIR", "web"))))
 	srv := &http.Server{Addr: get("TRACERELAY_ADDR", ":8080"), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,6 +149,7 @@ func Deliver(ctx context.Context, e Event, endpoint Endpoint) Attempt {
 			a.Status = "delivered"
 		case resp.StatusCode == 408 || resp.StatusCode == 429 || resp.StatusCode >= 500:
 			a.Error = http.StatusText(resp.StatusCode)
+			a.retryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 		default:
 			a.Status = "failed"
 			a.Error = http.StatusText(resp.StatusCode)
@@ -156,15 +159,36 @@ func Deliver(ctx context.Context, e Event, endpoint Endpoint) Attempt {
 	return a
 }
 
+const maxBackoff = 60 * time.Second
+
 func Backoff(attempt int) time.Duration {
-	seconds := 2
-	for i := 1; i < attempt && seconds < 60; i++ {
-		seconds *= 2
+	delay := 2 * time.Second
+	for i := 1; i < attempt && delay < maxBackoff; i++ {
+		delay *= 2
 	}
-	if seconds > 60 {
-		seconds = 60
+	return min(delay, maxBackoff)
+}
+
+const maxRetryAfter = 15 * time.Minute
+
+func retryAfter(value string, now time.Time) time.Duration {
+	if value == "" {
+		return 0
 	}
-	return time.Duration(seconds) * time.Second
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return time.Duration(min(seconds, uint64(maxRetryAfter/time.Second))) * time.Second
+	}
+	when, err := http.ParseTime(value)
+	if err != nil {
+		return 0
+	}
+	return min(max(0, when.Sub(now)), maxRetryAfter)
+}
+
+func retryDelay(attempt int, receiverDelay time.Duration) time.Duration {
+	base := Backoff(attempt)
+	jitter := rand.N(base / 4)
+	return max(min(base+jitter, maxBackoff), receiverDelay)
 }
 
 func Work(ctx context.Context, store Store, endpoints map[string]Endpoint) {
@@ -188,7 +212,7 @@ func Work(ctx context.Context, store Store, endpoints map[string]Endpoint) {
 		}
 		// Use a bounded independent context to record a completed attempt during graceful shutdown.
 		finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = store.Finish(finishCtx, e, attempt, time.Now().UTC(), Backoff(e.Attempts))
+		err = store.Finish(finishCtx, e, attempt, time.Now().UTC(), retryDelay(e.Attempts, attempt.retryAfter))
 		cancel()
 		if err != nil {
 			slog.Error("complete delivery", "event", e.ID, "error", err)

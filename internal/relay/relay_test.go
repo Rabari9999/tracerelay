@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,6 +37,7 @@ func TestDelivery(t *testing.T) {
 		case "/retry":
 			w.WriteHeader(503)
 		case "/limited":
+			w.Header().Set("Retry-After", "30")
 			w.WriteHeader(429)
 		case "/bad":
 			w.WriteHeader(400)
@@ -58,6 +60,9 @@ func TestDelivery(t *testing.T) {
 			if a.Status != tc.state || a.HTTPCode != tc.code {
 				t.Fatalf("got %#v", a)
 			}
+			if tc.path == "/limited" && a.retryAfter != 30*time.Second {
+				t.Fatalf("Retry-After: %s", a.retryAfter)
+			}
 		})
 	}
 	if redirected {
@@ -74,6 +79,62 @@ func TestBackoff(t *testing.T) {
 		if got := Backoff(n + 1); got != want {
 			t.Fatalf("attempt %d: %s != %s", n+1, got, want)
 		}
+	}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"45", 45 * time.Second},
+		{"999999999999", maxRetryAfter},
+		{now.Add(time.Minute).Format(http.TimeFormat), time.Minute},
+		{now.Add(-time.Minute).Format(http.TimeFormat), 0},
+		{"invalid", 0},
+	} {
+		if got := retryAfter(tc.header, now); got != tc.want {
+			t.Errorf("Retry-After %q: got %s, want %s", tc.header, got, tc.want)
+		}
+	}
+	if got := retryDelay(1, 45*time.Second); got != 45*time.Second {
+		t.Fatalf("computed delay ignores receiver: %s", got)
+	}
+}
+
+func TestMariaDBEventPagination(t *testing.T) {
+	s := integrationStore(t)
+	ctx := context.Background()
+	source := fmt.Sprintf("page-%d", time.Now().UnixNano())
+	t.Cleanup(func() { s.DB.ExecContext(ctx, "DELETE FROM events WHERE source=?", source) })
+	put := func(name string) int64 {
+		t.Helper()
+		event, _, err := s.Enqueue(ctx, Event{Source: source, EventID: name, Kind: "test", Payload: `{"sample":true}`, Destination: "demo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event.ID
+	}
+	first, second := put("first"), put("second")
+	mux := http.NewServeMux()
+	Server{Store: s, AdminToken: "operator"}.Routes(mux)
+	list := func(args string, want int64) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/api/events?limit=1&status=pending&q="+strings.ToUpper(source)+args, nil)
+		r.Header.Set("Authorization", "Bearer operator")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var events []Event
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &events) != nil || len(events) != 1 || events[0].ID != want || events[0].Payload != "" {
+			t.Fatalf("unexpected page: %d %s", w.Code, w.Body.String())
+		}
+		return w.Header().Get("X-Next-Cursor")
+	}
+	cursor := list("", second)
+	if cursor != fmt.Sprint(second) {
+		t.Fatalf("unexpected cursor: %q", cursor)
+	}
+	put("arrived-after-first-page")
+	if list("&before="+cursor, first) != "" {
+		t.Fatal("last page advertised another cursor")
 	}
 }
 

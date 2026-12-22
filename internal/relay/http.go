@@ -17,6 +17,7 @@ type Server struct {
 	Endpoints    map[string]Endpoint
 	AdminToken   string
 	IngestSecret string
+	SampleID     int64
 }
 
 var identifier = regexp.MustCompile("^[a-zA-Z0-9_.:-]{1,100}$")
@@ -54,6 +55,12 @@ func (s Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/events", s.auth(s.create))
 	mux.HandleFunc("GET /api/events", s.auth(s.list))
 	mux.HandleFunc("GET /api/events/{id}", s.auth(s.detail))
+	if s.SampleID > 0 {
+		mux.HandleFunc("GET /api/sample", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			s.eventDetail(w, r, s.SampleID)
+		})
+	}
 	mux.HandleFunc("POST /api/events/{id}/retry", s.auth(s.retry))
 	mux.HandleFunc("GET /api/stats", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		stats, err := s.Store.Stats(r.Context())
@@ -146,15 +153,41 @@ func (s Server) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s Server) list(w http.ResponseWriter, r *http.Request) {
-	status := r.URL.Query().Get("status")
-	if status != "" && !strings.Contains("|pending|delivering|retrying|delivered|dead|", "|"+status+"|") {
+	params := r.URL.Query()
+	filter := eventQuery{Status: params.Get("status"), Search: strings.TrimSpace(params.Get("q")), Limit: 100}
+	switch filter.Status {
+	case "", "pending", "delivering", "retrying", "delivered", "dead":
+	default:
 		fail(w, 400, "unknown status")
 		return
 	}
-	events, err := s.Store.List(r.Context(), status)
+	if len(filter.Search) > 100 {
+		fail(w, 400, "search must contain at most 100 bytes")
+		return
+	}
+	if raw := params.Get("before"); raw != "" {
+		before, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || before < 1 {
+			fail(w, 400, "invalid cursor")
+			return
+		}
+		filter.Before = before
+	}
+	if raw := params.Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > 100 {
+			fail(w, 400, "limit must be between 1 and 100")
+			return
+		}
+		filter.Limit = limit
+	}
+	events, next, err := s.Store.List(r.Context(), filter)
 	if err != nil {
 		fail(w, 500, "database unavailable")
 		return
+	}
+	if next > 0 {
+		w.Header().Set("X-Next-Cursor", strconv.FormatInt(next, 10))
 	}
 	reply(w, 200, events)
 }
@@ -164,6 +197,10 @@ func (s Server) detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid id")
 		return
 	}
+	s.eventDetail(w, r, id)
+}
+
+func (s Server) eventDetail(w http.ResponseWriter, r *http.Request, id int64) {
 	e, err := s.Store.Get(r.Context(), id)
 	if errors.Is(err, ErrNotFound) {
 		fail(w, 404, err.Error())

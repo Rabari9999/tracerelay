@@ -36,17 +36,18 @@ type Event struct {
 }
 
 type Attempt struct {
-	Number   int        `json:"number"`
-	Status   string     `json:"status"`
-	HTTPCode int        `json:"http_code"`
-	Error    string     `json:"error"`
-	DNS      int64      `json:"dns_ms"`
-	TCP      int64      `json:"tcp_ms"`
-	TLS      int64      `json:"tls_ms"`
-	Duration int64      `json:"duration_ms"`
-	Bytes    int64      `json:"response_bytes"`
-	Started  time.Time  `json:"started"`
-	Ended    *time.Time `json:"ended"`
+	Number     int        `json:"number"`
+	Status     string     `json:"status"`
+	HTTPCode   int        `json:"http_code"`
+	Error      string     `json:"error"`
+	DNS        int64      `json:"dns_ms"`
+	TCP        int64      `json:"tcp_ms"`
+	TLS        int64      `json:"tls_ms"`
+	Duration   int64      `json:"duration_ms"`
+	Bytes      int64      `json:"response_bytes"`
+	Started    time.Time  `json:"started"`
+	Ended      *time.Time `json:"ended"`
+	retryAfter time.Duration
 }
 
 type Store struct{ DB *sql.DB }
@@ -133,29 +134,49 @@ func (s Store) Get(ctx context.Context, id int64) (Event, error) {
 	return scanEvent(s.DB.QueryRowContext(ctx, "SELECT "+eventColumns+" FROM events WHERE id=?", id))
 }
 
-func (s Store) List(ctx context.Context, status string) ([]Event, error) {
-	query := "SELECT " + eventColumns + " FROM events"
+type eventQuery struct {
+	Status string
+	Search string
+	Before int64
+	Limit  int
+}
+
+func (s Store) List(ctx context.Context, filter eventQuery) ([]Event, int64, error) {
+	// Exclude payload data in SQL so dashboard polling does not transfer it.
+	query := "SELECT id,source,event_id,kind,'',destination,status,attempts,max_attempts,due_at,created_at,updated_at FROM events WHERE 1=1"
 	var args []any
-	if status != "" {
-		query += " WHERE status=?"
-		args = append(args, status)
+	if filter.Status != "" {
+		query += " AND status=?"
+		args = append(args, filter.Status)
 	}
-	rows, err := s.DB.QueryContext(ctx, query+" ORDER BY id DESC LIMIT 100", args...)
+	if filter.Before > 0 {
+		query += " AND id<?"
+		args = append(args, filter.Before)
+	}
+	if filter.Search != "" {
+		query += " AND LOCATE(LOWER(?),LOWER(CONCAT_WS(' ',event_id,kind,source)))>0"
+		args = append(args, filter.Search)
+	}
+	args = append(args, filter.Limit+1)
+	rows, err := s.DB.QueryContext(ctx, query+" ORDER BY id DESC LIMIT ?", args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []Event{}
 	for rows.Next() {
 		e, err := scanEvent(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		// Payloads remain available only at the detail endpoint.
-		e.Payload = ""
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	var next int64
+	if len(out) > filter.Limit {
+		out = out[:filter.Limit]
+		next = out[len(out)-1].ID
+	}
+	return out, next, rows.Err()
 }
 
 func (s Store) Attempts(ctx context.Context, id int64) ([]Attempt, error) {
