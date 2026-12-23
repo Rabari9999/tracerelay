@@ -4,6 +4,7 @@ const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&"
 let mode = "demo", token = "", events = [], stats = {}, demoEvents = [], activeID = null, refreshing = false;
 let pages = [""], nextCursor = "", queryVersion = 0, searchTimer;
 let sampleResult = null;
+let attemptReport = null;
 const labels = {pending:"Pending",delivering:"Delivering",retrying:"Retrying",dead:"Failed",delivered:"Delivered",retryable:"Retryable",failed:"Failed",interrupted:"Interrupted"};
 const status = state => `<span class="status ${escapeHTML(state)}">${escapeHTML(labels[state] || state)}</span>`;
 const ago = value => {
@@ -118,6 +119,7 @@ async function detail(id,show=true){
     else if(mode==="sample"){if(sampleResult?.event.id!==id)return;({event:e,attempts}=sampleResult);}
     else{e=demoEvents.find(x=>x.id===id);if(!e)return;attempts=e.history;}
     activeID=id;
+    attemptReport = {event:e, attempts, mode};
     $("detail-body").innerHTML=`<div class="attempt-head"><h2>${escapeHTML(e.kind)}</h2>${status(e.status)}</div><div class="detail-grid"><div><small>Event ID</small><strong>${escapeHTML(e.event_id)}</strong></div><div><small>Source → destination</small><strong>${escapeHTML(e.source)} → ${escapeHTML(e.destination)}</strong></div><div><small>Attempts</small><strong>${escapeHTML(e.attempts)} / ${escapeHTML(e.limit)}</strong></div><div><small>Created</small><strong>${escapeHTML(new Date(e.created).toLocaleString())}</strong></div></div>
     <h2 class="detail-sub">Payload</h2><pre class="payload">${escapeHTML(e.payload)}</pre><h2 class="detail-sub">Delivery history</h2>
     ${attempts.map(a=>`<div class="attempt"><div class="attempt-head"><strong>Attempt ${escapeHTML(a.number)} · ${a.http_code?escapeHTML(a.http_code):"No response"}</strong>${status(a.status)}</div><div class="timings"><span>DNS ${escapeHTML(a.dns_ms)} ms</span><span>TCP ${escapeHTML(a.tcp_ms)} ms</span><span>TLS ${escapeHTML(a.tls_ms)} ms</span><span>Total ${escapeHTML(a.duration_ms)} ms</span></div>${a.error?`<small>${escapeHTML(a.error)}</small>`:""}</div>`).join("")||'<p>No delivery attempts yet.</p>'}
@@ -127,7 +129,26 @@ async function detail(id,show=true){
   }catch(error){notify(error.message);}
 }
 $("events").onclick=event=>{const target=event.target.closest("[data-id]");if(target)detail(Number(target.dataset.id));};
-$("detail").addEventListener("close",()=>activeID=null);
+$("detail").addEventListener("close",()=>{activeID=null;attemptReport=null;});
+$("export-attempts").onclick=()=>{
+  if(!attemptReport)return;
+  const {event, attempts, mode:reportMode}=attemptReport;
+  // Allowlist the export so payloads and raw delivery errors stay out of handoff files.
+  const report={
+    schema_version:1,
+    source_mode:reportMode==="demo"?"simulation":reportMode==="sample"?"server_sample":"live_server",
+    event:{event_id:event.event_id, kind:event.kind, source:event.source, destination:event.destination,
+      status:event.status, created:event.created, updated:event.updated},
+    attempts:attempts.map(a=>({number:a.number,status:a.status,http_code:a.http_code||null,
+      started:a.started,ended:a.ended??null,duration_ms:a.duration_ms,dns_ms:a.dns_ms,tcp_ms:a.tcp_ms,tls_ms:a.tls_ms})),
+  };
+  const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
+  const link=document.createElement("a");
+  link.href=url;
+  link.download="tracerelay-"+String(event.event_id).replace(/[^a-zA-Z0-9_.-]/g,"_")+".json";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
 function resetQuery(){pages=[""];nextCursor="";queryVersion++;}
 function filter(value){
   $("filter").value=value;

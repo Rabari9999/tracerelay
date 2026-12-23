@@ -53,7 +53,7 @@
     </section>
   </main>
   </div>
-  <dialog id="detail"><form method="dialog" class="dialog-top"><h2>Event details</h2><button class="close" aria-label="Close details">×</button></form><div id="detail-body"></div></dialog>
+  <dialog id="detail"><form method="dialog" class="dialog-top"><h2>Event details</h2><button class="close" aria-label="Close details">×</button></form><div id="detail-body"></div><div class="detail-export"><button id="export-attempts" class="secondary" type="button">Download attempt history</button><p class="muted">JSON includes event identifiers, timestamps, status codes and timings.</p></div></dialog>
   <dialog id="create"><form method="dialog" class="dialog-top"><h2>Send a test event</h2><button class="close" aria-label="Close form">×</button></form><form id="event-form" class="form">
     <label>Event type<select id="kind"><option>payment.succeeded</option><option>pull_request.closed</option><option>order.created</option></select></label>
     <label>Receiver behavior<select id="behavior"><option value="0">Healthy · immediate success</option><option value="2" selected>Temporary outage · first two requests return 503</option><option value="5">Extended outage · all five attempts fail</option></select></label>

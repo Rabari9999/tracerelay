@@ -3,3 +3,5 @@
 .table-pages { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .table-pages button:disabled { cursor: default; opacity: .45; }
 [hidden] { display: none !important; }
+.detail-export { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 14px 20px 20px; }
+.detail-export p { margin: 0; font-size: .8rem; }

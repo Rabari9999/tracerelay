@@ -6,6 +6,8 @@ A self-hosted webhook delivery and debugging platform. TraceRelay receives signe
 
 The public demo runs in the browser with synthetic events and simulated delivery failures. It does not use a hosted database. Run the self-hosted service below to exercise real persistence, HTTP delivery and retries.
 
+Open an event and select **Download attempt history** to produce a JSON record for incident review. The export includes event identifiers, statuses and timings. It omits the webhook payload and raw error strings. The record identifies whether it came from simulation, a server sample, or the live operator dashboard.
+
 ## Why this exists
 
 For example, a payment service reports a completed order but your backend is temporarily unavailable. TraceRelay can receive and store the event while that backend is down, try delivery again with increasing delays, and retain a record of failed attempts. Once the receiving service recovers, it can process the event.
