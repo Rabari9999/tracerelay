@@ -95,6 +95,8 @@ A new event receives 202 after persistence, a matching duplicate receives 200, a
 
 The list endpoint accepts `status`, case-insensitive `q`, and `limit` (1–100). Pass the response's `X-Next-Cursor` header as `before` to fetch older results. Cursor pagination keeps newly inserted records from shifting the next page. Live dashboard search uses the server and reaches events beyond the first page.
 
+The authenticated metrics endpoint reports event status counts plus `tracerelay_queue_ready`, `tracerelay_queue_oldest_ready_seconds`, and `tracerelay_queue_expired_leases`. The first two describe due work only. Scheduled retries stay outside the ready backlog until their scheduled time. A growing oldest-ready age indicates that due work is waiting for a claim.
+
 ## Reliability and security details
 
 - Four workers claim rows using a transaction and SELECT FOR UPDATE SKIP LOCKED. Each claim has a 30-second lease and an attempt identifier. The attempt identifier prevents a worker whose lease expired from recording a stale completion.

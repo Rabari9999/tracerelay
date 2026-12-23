@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Server struct {
@@ -76,12 +77,20 @@ func (s Server) Routes(mux *http.ServeMux) {
 			http.Error(w, "database unavailable", 503)
 			return
 		}
+		queue, err := s.Store.queueMetrics(r.Context(), time.Now().UTC())
+		if err != nil {
+			http.Error(w, "database unavailable", 503)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		fmt.Fprintln(w, "# HELP tracerelay_events Number of events in each current delivery state.")
 		fmt.Fprintln(w, "# TYPE tracerelay_events gauge")
 		for _, status := range []string{"pending", "delivering", "retrying", "delivered", "dead"} {
 			fmt.Fprintf(w, "tracerelay_events{status=%q} %d\n", status, stats[status])
 		}
+		fmt.Fprintf(w, "# HELP tracerelay_queue_ready Events currently eligible for a worker claim.\n# TYPE tracerelay_queue_ready gauge\ntracerelay_queue_ready %d\n", queue.Ready)
+		fmt.Fprintf(w, "# HELP tracerelay_queue_oldest_ready_seconds Seconds since the oldest ready event became eligible.\n# TYPE tracerelay_queue_oldest_ready_seconds gauge\ntracerelay_queue_oldest_ready_seconds %d\n", queue.OldestReadySecond)
+		fmt.Fprintf(w, "# HELP tracerelay_queue_expired_leases Delivering events past their worker lease.\n# TYPE tracerelay_queue_expired_leases gauge\ntracerelay_queue_expired_leases %d\n", queue.ExpiredLeases)
 	}))
 }
 

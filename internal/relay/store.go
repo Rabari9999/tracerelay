@@ -309,6 +309,21 @@ func (s Store) Stats(ctx context.Context) (map[string]int, error) {
 	return out, rows.Err()
 }
 
+type queueMetrics struct {
+	Ready             int64
+	OldestReadySecond int64
+	ExpiredLeases     int64
+}
+
+func (s Store) queueMetrics(ctx context.Context, now time.Time) (queueMetrics, error) {
+	var metrics queueMetrics
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(TIMESTAMPDIFF(SECOND,MIN(due_at),?),0),
+		(SELECT COUNT(*) FROM events WHERE status='delivering' AND lease_until<=?)
+		FROM events WHERE status IN ('pending','retrying') AND due_at<=?`, now, now, now).
+		Scan(&metrics.Ready, &metrics.OldestReadySecond, &metrics.ExpiredLeases)
+	return metrics, err
+}
+
 func (s Store) Check(ctx context.Context) error {
 	if err := s.DB.PingContext(ctx); err != nil {
 		return fmt.Errorf("database unavailable: %w", err)

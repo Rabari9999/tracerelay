@@ -138,6 +138,36 @@ func TestMariaDBEventPagination(t *testing.T) {
 	}
 }
 
+func TestMariaDBQueueMetrics(t *testing.T) {
+	s := integrationStore(t)
+	ctx := context.Background()
+	source := fmt.Sprintf("metrics-%d", time.Now().UnixNano())
+	t.Cleanup(func() { s.DB.ExecContext(ctx, "DELETE FROM events WHERE source=?", source) })
+	now := time.Date(2020, time.March, 12, 13, 0, 0, 0, time.UTC)
+	for _, fixture := range []struct {
+		name, status string
+		due          time.Time
+		lease        *time.Time
+	}{
+		{"ready", "pending", now.Add(-90 * time.Second), nil},
+		{"scheduled", "retrying", now.Add(time.Minute), nil},
+		{"finished", "delivered", now.Add(-2 * time.Minute), nil},
+		{"expired", "delivering", now.Add(-time.Minute), &now},
+	} {
+		e, _, err := s.Enqueue(ctx, Event{Source: source, EventID: fixture.name, Kind: "test", Payload: "{}", Destination: "demo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.ExecContext(ctx, "UPDATE events SET status=?,due_at=?,lease_until=? WHERE id=?", fixture.status, fixture.due, fixture.lease, e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metrics, err := s.queueMetrics(ctx, now)
+	if err != nil || metrics != (queueMetrics{Ready: 1, OldestReadySecond: 90, ExpiredLeases: 1}) {
+		t.Fatalf("queue metrics: %+v, %v", metrics, err)
+	}
+}
+
 func integrationStore(t *testing.T) Store {
 	t.Helper()
 	dsn := os.Getenv("TRACERELAY_TEST_DSN")
