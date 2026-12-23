@@ -22,13 +22,18 @@ cleanup() {
 trap cleanup EXIT
 
 get() { curl --max-time 5 -fsS "$origin$1"; }
+wait_for_readiness() {
+  for _ in {1..30}; do
+    if get /health >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  get /health >/dev/null
+}
 delivered='select(.event.status == "delivered" and [.attempts[].http_code] == [204,503,503])'
 "${compose[@]}" up --build --wait --wait-timeout 90
-for _ in {1..15}; do
-  if get /health >/dev/null 2>&1; then break; fi
-  sleep 1
-done
+wait_for_readiness
 get /health | jq -e '.status == "ok"'
+curl --max-time 5 -fsS http://127.0.0.1:8080/live | jq -e '.status == "ok"'
 test "$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TRACERELAY_ADMIN_TOKEN" "$origin/api/events")" = 404
 test "$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' -X POST "$origin/api/sample")" = 404
 test "$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/events)" = 401
@@ -40,10 +45,18 @@ done
 before=$(get /api/sample | jq -ce "$delivered")
 
 "${compose[@]}" restart app
-for _ in {1..15}; do
-  if get /health >/dev/null 2>&1; then break; fi
-  sleep 1
-done
+wait_for_readiness
 after=$(get /api/sample | jq -ce "$delivered")
 test "$before" = "$after"
 printf '%s\n' 'TraceRelay persisted the real 503, 503, 204 attempt history across an app restart.'
+
+app_id=$("${compose[@]}" ps -q app)
+started=$(docker inspect --format '{{.State.StartedAt}}' "$app_id")
+"${compose[@]}" stop db
+curl --max-time 5 -fsS http://127.0.0.1:8080/live | jq -e '.status == "ok"'
+test "$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' "$origin/health")" = 503
+"${compose[@]}" start db
+wait_for_readiness
+test "$(docker inspect --format '{{.State.StartedAt}}' "$app_id")" = "$started"
+test "$(get /api/sample | jq -ce "$delivered")" = "$before"
+printf '%s\n' 'TraceRelay stayed live during a database outage, regained readiness, and retained the same history.'

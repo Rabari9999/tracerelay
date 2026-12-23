@@ -45,6 +45,9 @@ func (s Server) auth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s Server) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /live", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, map[string]string{"status": "ok"})
+	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.Check(r.Context()); err != nil {
 			fail(w, 503, "database unavailable")

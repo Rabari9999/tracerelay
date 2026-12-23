@@ -28,8 +28,19 @@ spec:
             httpGet:
               path: /health
               port: http
-            initialDelaySeconds: 2
             periodSeconds: 5
+            timeoutSeconds: 2
+          startupProbe:
+            httpGet:
+              path: /live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 50
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: http
+            periodSeconds: 10
           resources:
             requests:
               cpu: 50m

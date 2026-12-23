@@ -74,6 +74,7 @@ All operator endpoints require Authorization: Bearer <admin token>. The inbound 
 | Method | Path | Role |
 | --- | --- | --- |
 | GET | /health | MariaDB readiness |
+| GET | /live | HTTP process liveness |
 | POST | /api/ingest/{source}/{destination} | Signed GitHub-style webhook receipt |
 | POST | /api/events | Create an operator test event |
 | GET | /api/events | Search and paginate event summaries without payloads |
@@ -97,6 +98,8 @@ The list endpoint accepts `status`, case-insensitive `q`, and `limit` (1–100).
 
 The authenticated metrics endpoint reports event status counts plus `tracerelay_queue_ready`, `tracerelay_queue_oldest_ready_seconds`, and `tracerelay_queue_expired_leases`. The first two describe due work only. Scheduled retries stay outside the ready backlog until their scheduled time. A growing oldest-ready age indicates that due work is waiting for a claim.
 
+Compose waits on `/health` before reporting the app healthy. Kubernetes uses the database-backed endpoint for readiness and `/live` for liveness, so a database outage removes the app from service until recovery without restarting a responsive HTTP process.
+
 ## Reliability and security details
 
 - Four workers claim rows using a transaction and SELECT FOR UPDATE SKIP LOCKED. Each claim has a 30-second lease and an attempt identifier. The attempt identifier prevents a worker whose lease expired from recording a stale completion.
@@ -115,7 +118,7 @@ go vet ./...
 
 Integration tests run against an isolated MariaDB database when TRACERELAY_TEST_DSN is set. They exercise duplicate receipt, conflicting receipt, concurrent worker claims, delayed retry, expired lease recovery, stale completion and manual retry. The CI workflow starts MariaDB and runs these tests. Unit tests exercise HMAC verification, HTTP delivery status classification, redirect blocking and retry delay limits.
 
-Run `bash scripts/smoke-compose.sh` with Docker, jq, OpenSSL and ports 8080, 18080 and 18443 free. It builds an isolated Compose stack, verifies that the proxy exposes only read access to the sample, and checks that the exact HTTP attempt history survives an app restart. Its containers and database are removed afterward. CI runs the smoke test on every change.
+Run `bash scripts/smoke-compose.sh` with Docker, jq, OpenSSL and ports 8080, 18080 and 18443 free. It builds an isolated Compose stack and checks the read-only proxy, real delivery retry history, app restart, and readiness recovery after a database outage. Its containers and database are removed afterward. CI runs the smoke test on every change.
 
 ## Kubernetes
 

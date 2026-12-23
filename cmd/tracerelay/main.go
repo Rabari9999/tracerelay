@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -48,10 +48,12 @@ func main() {
 	defer stop()
 	store := relay.Store{DB: db}
 	for i := 0; i < 30; i++ {
-		err = store.Check(ctx)
+		check, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err = store.Check(check)
 		if err == nil {
-			err = store.Migrate(ctx)
+			err = store.Migrate(check)
 		}
+		cancel()
 		if err == nil {
 			break
 		}
@@ -97,8 +99,13 @@ func main() {
 			}
 			w.WriteHeader(204)
 		})}
+		listener, err := net.Listen("tcp", fixture.Addr)
+		if err != nil {
+			slog.Error("bind demo receiver", "error", err)
+			os.Exit(1)
+		}
 		go func() {
-			if err := fixture.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if err := fixture.Serve(listener); err != nil && err != http.ErrServerClosed {
 				slog.Error("fixture", "error", err)
 			}
 		}()
@@ -132,19 +139,26 @@ func main() {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 		mux.ServeHTTP(w, r)
 	}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		slog.Error("bind service", "error", err)
+		os.Exit(1)
+	}
 	var workers sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		workers.Add(1)
 		go func() { defer workers.Done(); relay.Work(ctx, store, endpoints) }()
 	}
 	done := make(chan error, 1)
-	go func() { done <- srv.ListenAndServe() }()
-	slog.Info("TraceRelay listening", "address", srv.Addr, "workers", 4)
+	go func() { done <- srv.Serve(listener) }()
+	slog.Info("TraceRelay listening", "address", listener.Addr(), "workers", 4)
+	failed := false
 	select {
 	case <-ctx.Done():
 	case err := <-done:
-		if err != http.ErrServerClosed {
-			fmt.Fprintln(os.Stderr, err)
+		if err != nil && err != http.ErrServerClosed {
+			slog.Error("serve HTTP", "error", err)
+			failed = true
 		}
 		stop()
 	}
@@ -154,5 +168,8 @@ func main() {
 	workers.Wait()
 	if fixture != nil {
 		_ = fixture.Shutdown(shutdown)
+	}
+	if failed {
+		os.Exit(1)
 	}
 }
