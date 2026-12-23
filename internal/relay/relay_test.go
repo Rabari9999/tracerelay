@@ -301,6 +301,75 @@ func TestMariaDBDeadLetter(t *testing.T) {
 	}
 }
 
+func TestMariaDBConcurrentClaimAndFinish(t *testing.T) {
+	s := integrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	source := fmt.Sprintf("contention-%d", time.Now().UnixNano())
+	t.Cleanup(func() { s.DB.ExecContext(context.Background(), "DELETE FROM events WHERE source=?", source) })
+	for i := 0; i < 48; i++ {
+		if _, _, err := s.Enqueue(ctx, Event{Source: source, EventID: fmt.Sprint(i), Kind: "test", Payload: "{}", Destination: "demo"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var workers sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for {
+				event, ok, err := s.Claim(ctx, time.Now().UTC(), time.Minute)
+				if err != nil {
+					t.Errorf("claim under contention: %v", err)
+					return
+				}
+				if !ok {
+					return
+				}
+				if err := s.Finish(ctx, event, Attempt{Status: "delivered", HTTPCode: 204}, time.Now().UTC(), 0); err != nil {
+					t.Errorf("finish under contention: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	workers.Wait()
+	var delivered int
+	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE source=? AND status='delivered' AND attempts=1", source).Scan(&delivered)
+	if err != nil || delivered != 48 {
+		t.Fatalf("delivered %d of 48 events: %v", delivered, err)
+	}
+}
+
+func TestMariaDBExpiresFinalAttempt(t *testing.T) {
+	s := integrationStore(t)
+	ctx := context.Background()
+	source := fmt.Sprintf("final-lease-%d", time.Now().UnixNano())
+	t.Cleanup(func() { s.DB.ExecContext(ctx, "DELETE FROM events WHERE source=?", source) })
+	event, _, err := s.Enqueue(ctx, Event{Source: source, EventID: "final", Kind: "test", Payload: "{}", Destination: "demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(ctx, "UPDATE events SET max_attempts=1 WHERE id=?", event.ID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if claim, ok, err := s.Claim(ctx, now, time.Second); err != nil || !ok || claim.ID != event.ID {
+		t.Fatalf("final claim: %#v, %v, %v", claim, ok, err)
+	}
+	if _, ok, err := s.Claim(ctx, now.Add(2*time.Second), time.Second); err != nil || ok {
+		t.Fatalf("exhausted event was claimed: %v, %v", ok, err)
+	}
+	updated, err := s.Get(ctx, event.ID)
+	if err != nil || updated.Status != "dead" {
+		t.Fatalf("expired event: %#v, %v", updated, err)
+	}
+	attempts, err := s.Attempts(ctx, event.ID)
+	if err != nil || len(attempts) != 1 || attempts[0].Status != "interrupted" || attempts[0].Ended == nil {
+		t.Fatalf("expired attempt: %#v, %v", attempts, err)
+	}
+}
+
 func TestMariaDBSignedIngestToWorker(t *testing.T) {
 	s := integrationStore(t)
 	ctx := context.Background()

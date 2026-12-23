@@ -203,14 +203,10 @@ func (s Store) Claim(ctx context.Context, now time.Time, lease time.Duration) (E
 		return Event{}, false, err
 	}
 	defer tx.Rollback()
-	// Reap any exhausted crashed attempts before selecting a new claim.
-	if _, err := tx.ExecContext(ctx, `UPDATE attempts a JOIN events e ON a.event_id=e.id AND a.number=e.attempts
-		SET a.status='interrupted',a.error='worker lease expired',a.ended_at=?,e.status='dead',e.lease_until=NULL,e.updated_at=?
-		WHERE e.status='delivering' AND e.lease_until<=? AND e.attempts>=e.max_attempts`, now, now, now); err != nil {
-		return Event{}, false, err
-	}
+	// Claim and Finish both lock the event before touching its attempt row.
 	e, err := scanEvent(tx.QueryRowContext(ctx, "SELECT "+eventColumns+` FROM events
-		WHERE attempts<max_attempts AND ((status IN ('pending','retrying') AND due_at<=?) OR (status='delivering' AND lease_until<=?))
+		WHERE (status IN ('pending','retrying') AND due_at<=? AND attempts<max_attempts)
+		   OR (status='delivering' AND lease_until<=?)
 		ORDER BY due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`, now, now))
 	if errors.Is(err, ErrNotFound) {
 		return Event{}, false, tx.Commit()
@@ -221,6 +217,12 @@ func (s Store) Claim(ctx context.Context, now time.Time, lease time.Duration) (E
 	if e.Status == "delivering" {
 		if _, err = tx.ExecContext(ctx, "UPDATE attempts SET status='interrupted',error='worker lease expired',ended_at=? WHERE event_id=? AND number=? AND status='delivering'", now, e.ID, e.Attempts); err != nil {
 			return Event{}, false, err
+		}
+		if e.Attempts >= e.Limit {
+			if _, err = tx.ExecContext(ctx, "UPDATE events SET status='dead',lease_until=NULL,updated_at=? WHERE id=?", now, e.ID); err != nil {
+				return Event{}, false, err
+			}
+			return Event{}, false, tx.Commit()
 		}
 	}
 	e.Attempts++
