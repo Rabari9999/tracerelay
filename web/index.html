@@ -44,6 +44,10 @@
         <div class="overview-main"><div><h2>Delivery distribution</h2><span class="muted" id="distribution-label">Event status breakdown</span></div><div class="distribution" aria-hidden="true"><span id="bar-good"></span><span id="bar-pending"></span><span id="bar-dead"></span></div><div class="legend"><span><i class="good"></i> Delivered</span><span><i class="warn"></i> In flight</span><span><i class="bad"></i> Failed</span></div></div>
         <div class="overview-side"><h2>Delivery success</h2><strong id="rate">—</strong><span class="muted">Among terminal events</span></div>
       </section>
+      <section id="queue-health" class="events-card queue-health" aria-labelledby="queue-title" hidden>
+        <h2 id="queue-title">Worker queue</h2>
+        <dl><div><dt>Ready to claim</dt><dd id="queue-ready">—</dd></div><div><dt>Oldest waiting</dt><dd id="queue-age">—</dd></div><div><dt>Expired leases</dt><dd id="queue-expired">—</dd></div></dl>
+      </section>
       <section class="events-card">
         <div class="table-heading"><div><h2>Events</h2><span id="record-count" class="muted"></span></div><div class="table-tools"><input type="search" id="search" placeholder="Search event or source" aria-label="Search events"><select id="filter" aria-label="Filter by status"><option value="">All statuses</option><option value="pending">Pending</option><option value="delivering">Delivering</option><option value="retrying">Retrying</option><option value="delivered">Delivered</option><option value="dead">Failed</option></select></div></div>
         <div class="table-scroll"><table><thead><tr><th>Event</th><th>Status</th><th>Destination</th><th>Attempts</th><th>Last update</th><th></th></tr></thead><tbody id="events"></tbody></table></div>

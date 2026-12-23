@@ -72,6 +72,15 @@ func (s Server) Routes(mux *http.ServeMux) {
 			fail(w, 500, "database unavailable")
 			return
 		}
+		if r.URL.Query().Get("include") == "queue" {
+			queue, err := s.Store.queueMetrics(r.Context(), time.Now().UTC())
+			if err != nil {
+				fail(w, 500, "database unavailable")
+				return
+			}
+			reply(w, 200, map[string]any{"counts": stats, "queue": queue})
+			return
+		}
 		reply(w, 200, stats)
 	}))
 	mux.HandleFunc("GET /metrics", s.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +101,7 @@ func (s Server) Routes(mux *http.ServeMux) {
 			fmt.Fprintf(w, "tracerelay_events{status=%q} %d\n", status, stats[status])
 		}
 		fmt.Fprintf(w, "# HELP tracerelay_queue_ready Events currently eligible for a worker claim.\n# TYPE tracerelay_queue_ready gauge\ntracerelay_queue_ready %d\n", queue.Ready)
-		fmt.Fprintf(w, "# HELP tracerelay_queue_oldest_ready_seconds Seconds since the oldest ready event became eligible.\n# TYPE tracerelay_queue_oldest_ready_seconds gauge\ntracerelay_queue_oldest_ready_seconds %d\n", queue.OldestReadySecond)
+		fmt.Fprintf(w, "# HELP tracerelay_queue_oldest_ready_seconds Seconds since the oldest ready event became eligible.\n# TYPE tracerelay_queue_oldest_ready_seconds gauge\ntracerelay_queue_oldest_ready_seconds %d\n", queue.OldestReadySeconds)
 		fmt.Fprintf(w, "# HELP tracerelay_queue_expired_leases Delivering events past their worker lease.\n# TYPE tracerelay_queue_expired_leases gauge\ntracerelay_queue_expired_leases %d\n", queue.ExpiredLeases)
 	}))
 }

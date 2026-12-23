@@ -163,8 +163,32 @@ func TestMariaDBQueueMetrics(t *testing.T) {
 		}
 	}
 	metrics, err := s.queueMetrics(ctx, now)
-	if err != nil || metrics != (queueMetrics{Ready: 1, OldestReadySecond: 90, ExpiredLeases: 1}) {
+	if err != nil || metrics != (queueMetrics{Ready: 1, OldestReadySeconds: 90, ExpiredLeases: 1}) {
 		t.Fatalf("queue metrics: %+v, %v", metrics, err)
+	}
+	mux := http.NewServeMux()
+	Server{Store: s, AdminToken: "operator"}.Routes(mux)
+	request := func(path string) []byte {
+		t.Helper()
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("Authorization", "Bearer operator")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d", path, w.Code)
+		}
+		return w.Body.Bytes()
+	}
+	var legacy map[string]int
+	if err := json.Unmarshal(request("/api/stats"), &legacy); err != nil || legacy["pending"] < 1 {
+		t.Fatalf("legacy status counts: %v, %v", legacy, err)
+	}
+	var snapshot struct {
+		Counts map[string]int `json:"counts"`
+		Queue  queueMetrics   `json:"queue"`
+	}
+	if err := json.Unmarshal(request("/api/stats?include=queue"), &snapshot); err != nil || snapshot.Counts["pending"] != legacy["pending"] || snapshot.Queue.Ready < 1 {
+		t.Fatalf("dashboard queue snapshot: %+v, %v", snapshot, err)
 	}
 }
 

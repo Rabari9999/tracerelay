@@ -80,7 +80,7 @@ All operator endpoints require Authorization: Bearer <admin token>. The inbound 
 | GET | /api/events | Search and paginate event summaries without payloads |
 | GET | /api/events/{id} | Event detail and attempt history |
 | POST | /api/events/{id}/retry | Requeue a failed event |
-| GET | /api/stats | Delivery counts by status |
+| GET | /api/stats | Delivery counts by status. With `include=queue`, return `counts` and a `queue` snapshot |
 | GET | /metrics | Prometheus exposition |
 
 Example operator test request (replace the token):
@@ -97,6 +97,8 @@ A new event receives 202 after persistence, a matching duplicate receives 200, a
 The list endpoint accepts `status`, case-insensitive `q`, and `limit` (1–100). Pass the response's `X-Next-Cursor` header as `before` to fetch older results. Cursor pagination keeps newly inserted records from shifting the next page. Live dashboard search uses the server and reaches events beyond the first page.
 
 The authenticated metrics endpoint reports event status counts plus `tracerelay_queue_ready`, `tracerelay_queue_oldest_ready_seconds`, and `tracerelay_queue_expired_leases`. The first two describe due work only. Scheduled retries stay outside the ready backlog until their scheduled time. A growing oldest-ready age indicates that due work is waiting for a claim.
+
+The connected operator dashboard shows the same queue values. Use **Oldest waiting** to distinguish a busy queue that is clearing promptly from a queue where due events are getting stuck.
 
 Compose waits on `/health` before reporting the app healthy. Kubernetes uses the database-backed endpoint for readiness and `/live` for liveness, so a database outage removes the app from service until recovery without restarting a responsive HTTP process.
 

@@ -65,6 +65,7 @@ function setMode(next){
   $("connect").textContent=mode==="live"?"Connection settings":"Connect local server";
   $("sample").textContent=mode==="sample"?"Use browser simulation":"View real sample event";
   $("new-event").hidden=mode==="sample";
+  $("queue-health").hidden=true;
   notify({live:"Live Go server with MariaDB · Events are persisted and delivered by workers.",sample:"Read-only sample from MariaDB. A real Go worker delivered this event to a controlled HTTP receiver.",demo:simNotice}[mode]);
 }
 async function refresh(){
@@ -74,9 +75,15 @@ async function refresh(){
   try{
     if(mode==="live"){
       const params = new URLSearchParams({limit:"25", before:pages.at(-1), status:$("filter").value, q:$("search").value});
-      const [page, counts] = await Promise.all([request("/api/events?"+params),api("/api/stats")]);
+      const [page, snapshot] = await Promise.all([request("/api/events?"+params),api("/api/stats?include=queue")]);
       if(version!==queryVersion)return;
-      events=page.data;stats=counts;nextCursor=page.headers.get("X-Next-Cursor")||"";
+      events=page.data;stats=snapshot.counts??snapshot;nextCursor=page.headers.get("X-Next-Cursor")||"";
+      $("queue-health").hidden=!snapshot.queue;
+      if(snapshot.queue){
+        $("queue-ready").textContent=snapshot.queue.ready;
+        $("queue-age").textContent=snapshot.queue.ready?`${snapshot.queue.oldest_ready_seconds} s`:"—";
+        $("queue-expired").textContent=snapshot.queue.expired_leases;
+      }
     }
     else if(mode==="sample"){
       const result = await api("/api/sample");

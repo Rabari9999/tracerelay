@@ -312,9 +312,9 @@ func (s Store) Stats(ctx context.Context) (map[string]int, error) {
 }
 
 type queueMetrics struct {
-	Ready             int64
-	OldestReadySecond int64
-	ExpiredLeases     int64
+	Ready              int64 `json:"ready"`
+	OldestReadySeconds int64 `json:"oldest_ready_seconds"`
+	ExpiredLeases      int64 `json:"expired_leases"`
 }
 
 func (s Store) queueMetrics(ctx context.Context, now time.Time) (queueMetrics, error) {
@@ -322,7 +322,7 @@ func (s Store) queueMetrics(ctx context.Context, now time.Time) (queueMetrics, e
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(TIMESTAMPDIFF(SECOND,MIN(due_at),?),0),
 		(SELECT COUNT(*) FROM events WHERE status='delivering' AND lease_until<=?)
 		FROM events WHERE status IN ('pending','retrying') AND due_at<=?`, now, now, now).
-		Scan(&metrics.Ready, &metrics.OldestReadySecond, &metrics.ExpiredLeases)
+		Scan(&metrics.Ready, &metrics.OldestReadySeconds, &metrics.ExpiredLeases)
 	return metrics, err
 }
 

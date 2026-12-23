@@ -5,3 +5,8 @@
 [hidden] { display: none !important; }
 .detail-export { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 14px 20px 20px; }
 .detail-export p { margin: 0; font-size: .8rem; }
+.queue-health { padding: 16px 20px; }
+.queue-health h2 { margin: 0 0 10px; font-size: 1rem; }
+.queue-health dl { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 0; }
+.queue-health dt { font-size: .8rem; }
+.queue-health dd { margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
