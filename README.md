@@ -92,7 +92,7 @@ curl http://localhost:8080/api/events \
   -d '{"source":"test","event_id":"payment-42","kind":"payment.succeeded","destination":"demo","payload":{"order":42,"failures":2}}'
 ```
 
-A new event receives 202 after persistence, a matching duplicate receives 200, and reuse of an identifier with a different payload receives 409. Outbound requests include X-TraceRelay-Event, X-TraceRelay-Attempt and X-TraceRelay-Signature (HMAC-SHA256 of the request body). Consumers should verify the signature and deduplicate by event ID.
+A new event receives 202 after persistence, a matching duplicate receives 200, and reuse of an identifier with a different payload receives 409. Outbound requests include `X-TraceRelay-Event`, `X-TraceRelay-Attempt`, `X-TraceRelay-Timestamp`, and `X-TraceRelay-Signature` (HMAC-SHA256 of the request body). Consumers should verify the signature and deduplicate by event ID. API responses include `X-Request-Id` correlation IDs (echoed when valid or freshly generated) along with `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
 
 The list endpoint accepts `status`, case-insensitive `q`, and `limit` (1–100). Pass the response's `X-Next-Cursor` header as `before` to fetch older results. Cursor pagination keeps newly inserted records from shifting the next page. Live dashboard search uses the server and reaches events beyond the first page.
 

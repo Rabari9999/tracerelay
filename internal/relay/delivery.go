@@ -103,6 +103,7 @@ func Deliver(ctx context.Context, e Event, endpoint Endpoint) Attempt {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-TraceRelay-Event", fmt.Sprintf("%s/%s", e.Source, e.EventID))
 	req.Header.Set("X-TraceRelay-Attempt", fmt.Sprint(e.Attempts))
+	req.Header.Set("X-TraceRelay-Timestamp", strconv.FormatInt(start.UTC().Unix(), 10))
 	req.Header.Set("X-TraceRelay-Signature", Signature(endpoint.Secret, []byte(e.Payload)))
 	var mu sync.Mutex
 	var dnsStart, tcpStart, tlsStart time.Time

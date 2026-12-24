@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,29 @@ type Server struct {
 }
 
 var identifier = regexp.MustCompile("^[a-zA-Z0-9_.:-]{1,100}$")
+
+func requestID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func (s Server) withHeaders(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.Header.Get("X-Request-Id"))
+		if !identifier.MatchString(id) {
+			id = requestID()
+		}
+		h := w.Header()
+		h.Set("X-Request-Id", id)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		next(w, r)
+	}
+}
 
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -45,28 +70,28 @@ func (s Server) auth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s Server) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /live", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /live", s.withHeaders(func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("GET /health", s.withHeaders(func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.Check(r.Context()); err != nil {
 			fail(w, 503, "database unavailable")
 			return
 		}
 		reply(w, 200, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("POST /api/ingest/{source}/{destination}", s.ingest)
-	mux.HandleFunc("POST /api/events", s.auth(s.create))
-	mux.HandleFunc("GET /api/events", s.auth(s.list))
-	mux.HandleFunc("GET /api/events/{id}", s.auth(s.detail))
+	}))
+	mux.HandleFunc("POST /api/ingest/{source}/{destination}", s.withHeaders(s.ingest))
+	mux.HandleFunc("POST /api/events", s.withHeaders(s.auth(s.create)))
+	mux.HandleFunc("GET /api/events", s.withHeaders(s.auth(s.list)))
+	mux.HandleFunc("GET /api/events/{id}", s.withHeaders(s.auth(s.detail)))
 	if s.SampleID > 0 {
-		mux.HandleFunc("GET /api/sample", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET /api/sample", s.withHeaders(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			s.eventDetail(w, r, s.SampleID)
-		})
+		}))
 	}
-	mux.HandleFunc("POST /api/events/{id}/retry", s.auth(s.retry))
-	mux.HandleFunc("GET /api/stats", s.auth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/events/{id}/retry", s.withHeaders(s.auth(s.retry)))
+	mux.HandleFunc("GET /api/stats", s.withHeaders(s.auth(func(w http.ResponseWriter, r *http.Request) {
 		stats, err := s.Store.Stats(r.Context())
 		if err != nil {
 			fail(w, 500, "database unavailable")
@@ -82,8 +107,8 @@ func (s Server) Routes(mux *http.ServeMux) {
 			return
 		}
 		reply(w, 200, stats)
-	}))
-	mux.HandleFunc("GET /metrics", s.auth(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("GET /metrics", s.withHeaders(s.auth(func(w http.ResponseWriter, r *http.Request) {
 		stats, err := s.Store.Stats(r.Context())
 		if err != nil {
 			http.Error(w, "database unavailable", 503)
@@ -103,7 +128,7 @@ func (s Server) Routes(mux *http.ServeMux) {
 		fmt.Fprintf(w, "# HELP tracerelay_queue_ready Events currently eligible for a worker claim.\n# TYPE tracerelay_queue_ready gauge\ntracerelay_queue_ready %d\n", queue.Ready)
 		fmt.Fprintf(w, "# HELP tracerelay_queue_oldest_ready_seconds Seconds since the oldest ready event became eligible.\n# TYPE tracerelay_queue_oldest_ready_seconds gauge\ntracerelay_queue_oldest_ready_seconds %d\n", queue.OldestReadySeconds)
 		fmt.Fprintf(w, "# HELP tracerelay_queue_expired_leases Delivering events past their worker lease.\n# TYPE tracerelay_queue_expired_leases gauge\ntracerelay_queue_expired_leases %d\n", queue.ExpiredLeases)
-	}))
+	})))
 }
 
 func body(w http.ResponseWriter, r *http.Request) ([]byte, error) {
